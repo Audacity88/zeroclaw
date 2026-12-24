@@ -1,4 +1,4 @@
-name: Culling parallel footprint experiment
+name: Culling pre-1.0 footprint experiment
 
 on:
   push:
@@ -15,98 +15,56 @@ env:
   CARGO_BUILD_JOBS: 2
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: never
-  RUSTUP_TOOLCHAIN: 1.98.0
+  RUSTUP_TOOLCHAIN: 1.100.1
 
 jobs:
   measure:
     if: github.repository == 'Audacity88/zeroclaw' && github.actor == 'Audacity88'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 2
       matrix:
         include:
-          - lane: tuning
-            minutes: 90
-          - lane: plugin
-            minutes: 90
-          - lane: channels
+          - lane: matrix
             minutes: 120
-          - lane: gateway
-            minutes: 90
-          - lane: tls
-            minutes: 90
+          - lane: channels
+            minutes: 150
     steps:
       - name: Check out experiment
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           path: harness
           persist-credentials: false
-      - name: Check out immutable measured source
+      - name: Check out immutable measured source and its reporters
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: zeroclaw-labs/zeroclaw
-          ref: cb58607b8ea29c725d31bd44d629d80ec0bce41e
+          ref: 48b7ed265966c1da416f24eff6f9012a66e83258
           path: source
           persist-credentials: false
-      - name: Check out immutable reporter
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          repository: zeroclaw-labs/zeroclaw
-          ref: 40cb7be43e7db9b40cd5f720ee34d2ae964de415
-          path: reporter
-          persist-credentials: false
       - name: Install fixed toolchain
-        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7
+        uses: dtolnay/rust-toolchain@67ef31d5b988238dd797d409d6f9574278e20537
         with:
-          toolchain: 1.98.0
+          toolchain: 1.100.1
           targets: x86_64-unknown-linux-gnu
+      - name: Install reporter Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
       - name: Capture closures and measure paired binaries
+        env:
+          LANE: ${{ matrix.lane }}
         run: |
-          chmod +x harness/parallel_experiment.py
-          python3 harness/parallel_experiment.py lane '${{ matrix.lane }}'
+          chmod +x harness/pre1_experiment.py
+          python3 harness/pre1_experiment.py lane "$LANE"
       - name: Retain lane evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: footprint-${{ matrix.lane }}
+          name: footprint-pre1-${{ matrix.lane }}
           path: harness/results/${{ matrix.lane }}/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-  summary:
-    needs: measure
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out experiment
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          path: harness
-          persist-credentials: false
-      - name: Check out immutable reporter
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          repository: zeroclaw-labs/zeroclaw
-          ref: 40cb7be43e7db9b40cd5f720ee34d2ae964de415
-          path: reporter
-          persist-credentials: false
-      - name: Download lane evidence
-        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
-        with:
-          pattern: footprint-*
-          path: downloads
-      - name: Validate each pair and aggregate
-        run: |
-          mkdir -p harness/results
-          for lane in tuning plugin channels gateway tls; do
-            mv "downloads/footprint-$lane" "harness/results/$lane"
-          done
-          python3 harness/parallel_experiment.py aggregate harness/results
-      - name: Retain summary
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: footprint-summary
-          path: harness/results/summary.json
-          retention-days: 7
