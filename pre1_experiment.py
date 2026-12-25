@@ -12,15 +12,13 @@ from parallel_experiment import archive_binary
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent / "source"
-REVISION = "48b7ed265966c1da416f24eff6f9012a66e83258"
-LOCK = "9d867305ce5df780910a4ca452c5bc1fde9a458f3df16772905034e3100d4444"
+REVISION = "af261b11a57f99297481bdf78c9459ccbd30b390"
+LOCK = "1a22ffc1265653847bcc20ea3129ca4de1cb403d7aebf5e78e3344ddff400085"
 TARGET = "x86_64-unknown-linux-gnu"
 TOOLCHAIN = "1.100.1"
 NATIVE = {"channel-matrix": "matrix-sdk", "whatsapp-web": "whatsapp-rust"}
 LANES = {
-    "matrix": {"standard": (), "no-matrix": ("channel-matrix",)},
-    "channels": {"standard": (), "no-whatsapp": ("whatsapp-web",),
-                 "no-both": ("channel-matrix", "whatsapp-web")},
+    "matrix": {"dist-compat": (), "dist": ("channel-matrix",)},
 }
 require = common.require
 output = common.output
@@ -33,24 +31,25 @@ def source_guard():
     require(not output(["git", "status", "--porcelain"], SOURCE), "dirty measured source")
 
 
-def policy_text(lane, full):
+def policy_text(lane):
     rows = ['schema_version = 1', 'edge_kinds = ["normal", "build"]']
-    for name, omitted in LANES[lane].items():
+    for name in LANES[lane]:
         rows += ["", "[[profiles]]", f'id = "{name}"', 'package = "zeroclaw"']
-        if name == "standard":
-            rows += ['mode = "selection"', 'selection = "dist"']
-        else:
-            rows += ['mode = "features"', 'features = ' + json.dumps(sorted(set(full) - set(omitted)))]
+        rows += ['mode = "selection"', f'selection = "{name}"']
     return "\n".join(rows) + "\n"
 
 
-def check_closure(report, lane, full):
-    require(report["context"]["resolved_selections"]["dist"] == full, "distribution generator mismatch")
+def check_closure(report, lane):
+    selections = report["context"]["resolved_selections"]
+    require(set(selections) == set(LANES[lane]), "wrong distribution selection set")
+    full = selections["dist-compat"]
+    require(set(NATIVE) | {"plugins-wasm-cranelift"} <= set(full), "compatibility capabilities missing")
     profiles = {p["id"]: p for p in report["profiles"]}
     require(set(profiles) == set(LANES[lane]), "wrong closure profile set")
     for name, omitted in LANES[lane].items():
         profile = profiles[name]
         expected = set(full) - set(omitted)
+        require(set(selections[name]) == expected, "unexpected distribution feature delta")
         require(set(profile["resolved_inputs"]["features"]) == expected, "wrong selected features")
         def enabled(package):
             return {f for p in profile["enabled_features"] if p["name"] == package for f in p["features"]}
@@ -85,10 +84,8 @@ def run_lane(lane):
     stage = "selection"
     try:
         require(common.shutil.disk_usage(temporary).free >= 20 * common.GIB, "initial free space below 20 GiB")
-        full = sorted(closure_reporter.resolve_selection(cargo, "dist", SOURCE, TARGET))
-        require(set(NATIVE) | {"plugins-wasm-cranelift"} <= set(full), "distribution no longer has the selected capabilities")
         policy = root / "policy.toml"
-        policy.write_text(policy_text(lane, full))
+        policy.write_text(policy_text(lane))
         policy_data, policy_hash = binary_reporter.read_policy(str(policy))
         options = ["--repo-root", str(SOURCE), "--policy", str(policy), "--target", TARGET, "--cargo", cargo]
         stage = "closure"
@@ -96,7 +93,7 @@ def run_lane(lane):
                         "--output", str(root / "closure.json")], cwd=SOURCE, check=True)
         closure = json.loads((root / "closure.json").read_text())
         closure_reporter.validate_report(closure, "captured closure", policy_data, policy_hash)
-        profiles = check_closure(closure, lane, full)
+        profiles = check_closure(closure, lane)
         builder = {"image_os": os.environ["ImageOS"], "image_version": os.environ["ImageVersion"],
                    "cc": output(["cc", "--version"]), "ld": output(["ld", "--version"]),
                    "source_date_epoch": os.environ["SOURCE_DATE_EPOCH"],
@@ -121,6 +118,8 @@ def run_lane(lane):
             require(measurement["id"] == stage and measurement["resolved_inputs"] == profiles[stage]["resolved_inputs"],
                     "closure/build input mismatch")
             inputs = report["context"]
+            require(inputs["resolved_selections"] == {stage: closure["context"]["resolved_selections"][stage]},
+                    "build selection drift")
             require({k: inputs[k] for k in closure["context"] if k != "resolved_selections"} ==
                     {k: v for k, v in closure["context"].items() if k != "resolved_selections"}, "closure/build source or environment drift")
             require(inputs["git_revision"] == REVISION and inputs["cargo_lock_sha256"] == LOCK and not inputs["git_dirty"], "wrong measured source")
@@ -134,9 +133,9 @@ def run_lane(lane):
             records[stage] = {"bytes": measurement["bytes"], "sha256": measurement["sha256"],
                               "package_pairs": profiles[stage]["counts"]["package_pairs"]}
         source_guard()
-        baseline = records["standard"]["bytes"]
+        baseline = records["dist-compat"]["bytes"]
         result = {"source": REVISION, "target": TARGET, "lane": lane, "arms": records,
-                  "savings_bytes": {name: baseline - item["bytes"] for name, item in records.items() if name != "standard"},
+                  "savings_bytes": {"dist": baseline - records["dist"]["bytes"]},
                   "comparison": "intentional capability cost, same runner; not release acceptance"}
         (root / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:

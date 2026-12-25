@@ -21,16 +21,7 @@ jobs:
   measure:
     if: github.repository == 'Audacity88/zeroclaw' && github.actor == 'Audacity88'
     runs-on: ubuntu-22.04
-    timeout-minutes: ${{ matrix.minutes }}
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-          - lane: matrix
-            minutes: 120
-          - lane: channels
-            minutes: 150
+    timeout-minutes: 120
     steps:
       - name: Check out experiment
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -40,8 +31,8 @@ jobs:
       - name: Check out immutable measured source and its reporters
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          repository: zeroclaw-labs/zeroclaw
-          ref: 48b7ed265966c1da416f24eff6f9012a66e83258
+          repository: Audacity88/zeroclaw
+          ref: af261b11a57f99297481bdf78c9459ccbd30b390
           path: source
           persist-credentials: false
       - name: Install fixed toolchain
@@ -54,17 +45,15 @@ jobs:
         with:
           python-version: '3.12'
       - name: Capture closures and measure paired binaries
-        env:
-          LANE: ${{ matrix.lane }}
         run: |
           chmod +x harness/pre1_experiment.py
-          python3 harness/pre1_experiment.py lane "$LANE"
+          python3 harness/pre1_experiment.py lane matrix
       - name: Retain lane evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: footprint-pre1-${{ matrix.lane }}
-          path: harness/results/${{ matrix.lane }}/
+          name: footprint-13664-af261b11
+          path: harness/results/matrix/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
